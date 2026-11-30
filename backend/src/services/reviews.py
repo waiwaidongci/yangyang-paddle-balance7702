@@ -2,6 +2,7 @@ from src.database import pool
 from src.enums import RunState, Verdict
 from src.errors import Problem
 from src.models import audit, reviews, runs
+from src.services import handover
 
 
 def read(run_id):
@@ -27,5 +28,9 @@ def decide(run_id, actor_id, data):
         if data.verdict == Verdict.APPROVE and not run["report"]["handoff"]["eligible"]:
             raise Problem(409, "gate_not_met", "The reported value did not meet the handoff rule.")
         review = reviews.create(conn, run_id, actor_id, data)
-        audit.record(conn, actor_id, "review.finalized", run_id, {"verdict": data.verdict.value})
+        if data.verdict == Verdict.APPROVE:
+            # Publishing the judgment and issuing/switching every order commit together.
+            handover.apply_publication(conn, run)
+        audit.record(conn, actor_id, "review.finalized", run_id,
+                     {"verdict": data.verdict.value, "kind": run["kind"]})
         return review

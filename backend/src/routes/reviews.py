@@ -34,13 +34,13 @@ def list_triage(
 
 
 @router.get("/release")
-def release(run_id: UUID, _user=Depends(current_user)):
-    return exports.publication(run_id)
+def release(run_id: UUID, _user=Depends(current_user), batch: bool = False):
+    return exports.batch_publication(run_id) if batch else exports.publication(run_id)
 
 
 @router.get("/release.csv", response_class=Response)
-def download(run_id: UUID, _user=Depends(current_user)):
-    release = exports.publication(run_id)
+def download(run_id: UUID, _user=Depends(current_user), batch: bool = False):
+    release = exports.batch_publication(run_id) if batch else exports.publication(run_id)
     return Response(
         exports.render_csv(release), media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{release["resource"]}-{run_id}.csv"'},
@@ -54,7 +54,8 @@ def workflow_view(
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
     offset: Annotated[int, Query(ge=0)] = 0,
     fields: Annotated[str | None, Query(max_length=280)] = None,
+    batch: bool = False,
     _user=Depends(current_user),
 ):
     """Select a page from the approved business handoff."""
-    return exports.workflow_view(run_id, mode, limit, offset, fields)
+    return exports.workflow_view(run_id, mode, limit, offset, fields, batch=batch)

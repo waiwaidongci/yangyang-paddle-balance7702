@@ -20,7 +20,8 @@ def process_one():
     failure = None
     try:
         parameters = Parameters.model_validate(job["parameters"])
-        result = algorithm.evaluate(dataset["rows"], parameters)
+        excluded = list(job["excluded_ids"] or [])
+        result = algorithm.evaluate(dataset["rows"], parameters, reference_ids=excluded or None)
         records = result["records"]
         if not records or any(set(record) != set(records[0]) for record in records):
             raise ValueError("Calculation returned inconsistent output rows.")
@@ -32,6 +33,13 @@ def process_one():
             "handoff": decision.handoff(result),
             "artifact": {"columns": list(records[0]), "records": records},
         }
+        if job["kind"] == "refit":
+            report["lineage"] = {
+                "kind": "refit",
+                "basis_run_id": str(job["basis_run_id"]),
+                "correction_generation": job["correction_generation"],
+                "excluded_ids": excluded,
+            }
         json.dumps(report, allow_nan=False)
     except ValueError as error:
         failure = str(error)[:300]

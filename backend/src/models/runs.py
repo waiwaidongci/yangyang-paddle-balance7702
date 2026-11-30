@@ -3,7 +3,10 @@ from uuid import uuid4
 from psycopg.types.json import Jsonb
 
 
-SUMMARY = "id, dataset_id, parameters, state, attempts, created_at, finished_at, failure"
+SUMMARY = (
+    "id, dataset_id, parameters, state, attempts, created_at, finished_at, failure, "
+    "kind, basis_run_id, correction_generation, excluded_ids"
+)
 
 
 def enqueue(conn, data, actor, key):
@@ -19,6 +22,15 @@ def enqueue(conn, data, actor, key):
         f"SELECT {SUMMARY} FROM runs WHERE created_by=%s AND request_key=%s", (actor, key),
     ).fetchone()
     return existing, False
+
+
+def enqueue_refit(conn, dataset_id, parameters, actor, basis_run_id, generation, excluded_ids):
+    return conn.execute(
+        f"""INSERT INTO runs(id,dataset_id,parameters,created_by,kind,basis_run_id,
+        correction_generation,excluded_ids)
+        VALUES (%s,%s,%s,%s,'refit',%s,%s,%s) RETURNING {SUMMARY}""",
+        (uuid4(), dataset_id, Jsonb(parameters), actor, basis_run_id, generation, Jsonb(excluded_ids)),
+    ).fetchone()
 
 
 def retrieve(conn, run_id, lock=False):

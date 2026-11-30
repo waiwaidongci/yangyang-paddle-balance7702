@@ -5,7 +5,7 @@ from src.database import pool
 from src.domain.contract import PRIMARY_OUTPUT, RESOURCE
 from src.enums import Verdict
 from src.errors import Problem
-from src.models import reviews, runs
+from src.models import handover, reviews, runs
 
 
 def publication(run_id):
@@ -14,9 +14,12 @@ def publication(run_id):
         if run is None:
             raise Problem(404, "run_missing", "Run was not found.")
         review = reviews.retrieve(conn, run_id)
+        batch = handover.batch_for_run(conn, run_id)
     if review is None or review["verdict"] != Verdict.APPROVE:
         raise Problem(409, "release_not_approved", "Publication requires reviewer approval.")
-    return {
+    if batch is not None and run_id != batch["current_run_id"]:
+        raise Problem(409, "release_superseded", "A later correction replaced this judgment for the batch.")
+    release = {
         "release_id": run_id,
         "resource": RESOURCE,
         "dataset_id": run["dataset_id"],
@@ -26,6 +29,25 @@ def publication(run_id):
         "artifact": run["report"]["artifact"],
         "review": review,
     }
+    if batch is not None:
+        release["batch"] = {
+            "batch_run_id": batch["run_id"],
+            "generation": batch["published_generation"],
+            "state": batch["state"],
+        }
+    if "lineage" in run["report"]:
+        release["lineage"] = run["report"]["lineage"]
+    return release
+
+
+def batch_publication(run_id):
+    """Serve the batch's live judgment regardless of which generation a caller holds."""
+    with pool.connection() as conn:
+        batch = handover.batch_for_run(conn, run_id)
+        if batch is None:
+            raise Problem(409, "handover_not_started", "This run has no published handover batch yet.")
+        current = batch["current_run_id"]
+    return publication(current)
 
 
 def render_csv(release):
@@ -43,9 +65,9 @@ def render_csv(release):
     return buffer.getvalue()
 
 
-def artifact_slice(run_id, mode, limit, offset):
+def artifact_slice(run_id, mode, limit, offset, batch=False):
     """Read a release's lineage and matching rows in their published order."""
-    release = publication(run_id)
+    release = batch_publication(run_id) if batch else publication(run_id)
     artifact = release["artifact"]
     rows = artifact["records"]
     if mode == "review":
@@ -59,9 +81,9 @@ def view_metadata(release, total, offset):
     return {"run_id": release["release_id"], "dataset_sha256": release["dataset_sha256"],
             "action": release["handoff"]["action"], "total": total, "offset": offset}
 
-def workflow_view(run_id, mode, limit, offset, selecting):
+def workflow_view(run_id, mode, limit, offset, selecting, batch=False):
     """Summarize detected patterns and return the requested inspection slice."""
-    release, _, rows, page = artifact_slice(run_id, mode, limit, offset)
+    release, _, rows, page = artifact_slice(run_id, mode, limit, offset, batch=batch)
     if selecting and selecting != PRIMARY_OUTPUT:
         raise Problem(422, "invalid_pattern_field", "Use this workflow's primary pattern or score.")
     all_records = release["artifact"]["records"]

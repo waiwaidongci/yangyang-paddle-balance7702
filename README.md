@@ -28,8 +28,20 @@ curl --fail http://127.0.0.1:18269/api/workflow
 3. 通过 `POST /api/runs` 提交 `dataset_id` 及可选 `parameters`。重复请求复用 `Idempotency-Key`。
 4. 运行从 `queued` 进入 `running`，最终保存 `succeeded` 或 `failed`。使用 `GET /api/runs/{id}` 获取结果。通过 `GET /api/runs/{id}/triage` 分页取得待复核项。
 5. 审核员检查 最小协方差行列式异常检测 指标 `inlier_share`。门槛为 ≥ 0.75，低质量输出只能拒绝。
-6. 审核员向 `PUT /api/runs/{id}/review` 写入 `approve` 或 `reject` 及说明。
-7. 下游从 `GET /api/runs/{id}/release` 取带输入 SHA-256 的发布清单，并从同前缀的 `release.csv` 获取观测级或特征级交付。
+6. 审核员向 `PUT /api/runs/{id}/review` 写入 `approve` 或 `reject` 及说明。批准即发布：审核、整班派单或整班切换、以及本批台账在同一事务内提交。
+7. 下游从 `GET /api/runs/{id}/release` 取带输入 SHA-256 的发布清单，并从同前缀的 `release.csv` 获取观测级或特征级交付。传 `batch=true` 可取本班当前生效判定，无论手里是哪一代运行。
+
+## 基准桨更正与签收
+
+一次批准的运行开启一个交班批次，每支桨一条派单（`release` 放行或 `recheck` 退回复检）。
+
+1. 发现基准桨变形，值班员 `POST /api/runs/{id}/corrections` 登记更正，写入 `paddle_id` 与 `reason`，可带 `Idempotency-Key`。登记即计入台账并暂停旧单签收，后台以**累计剔除**的基准桨重新拟合，产出新一代 `refit` 运行。原班各桨仍照原读数重判，观测不被改写。
+2. 重拟合期间再报变形，会累计为更高一代；过期一代的结果不可发布（`409 stale_result`）。
+3. 审核员对新一代 `refit` 运行照常 `PUT /review` 批准。批准即整班一次性切换：判定未变的订单沿用原单，判定翻转且尚未签收的直接改派。
+4. 已签收的订单照原单保留回执。判定翻转时先挂起补派/撤回意向，等原单 `POST /api/runs/{id}/orders/{order_id}/settle` 结清后再补派复检或撤回复检。
+5. 签收用 `POST /api/runs/{id}/orders/{order_id}/sign`，写回执；`Idempotency-Key` 或重复调用只回放回执，不重复派单。签收与更正并发时按批次行锁的入账先后判定。
+6. 按桨号回读：`GET /api/runs/{id}/paddles/{paddle_id}` 返回各代新旧判定、派单、回执与当前去向。批次摘要见 `GET /api/runs/{id}/batch`，派单列表见 `GET /api/runs/{id}/orders`，台账见 `GET /api/runs/{id}/ledger`。
+7. 只有 analyst 与 reviewer 可签收或登记更正；所有登录用户可回读。
 
 登录请求样例
 
@@ -60,9 +72,17 @@ curl --fail http://127.0.0.1:18269/api/auth/login \
 ## 源码
 
 - `backend/src/domain/` 定义观测、算法、复核门槛和样本。
-- `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询。
+- `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询。交班批次、更正、派单、回执与台账位于 `handover` 同名模块。
 - `backend/src/worker.py` 执行后台任务。PostgreSQL 保存队列和领取租约，Redis 加速唤醒并执行请求配额。
-- `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。
+- `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`，交班枚举见 `backend/src/handover_enums.py`。
+- `backend/tests/` 覆盖更正、整班切换、回执幂等与并发入账。测试需要空闲的 PostgreSQL 与 Redis，并会重置 `public` 架构：
+
+```bash
+cd backend
+DATABASE_URL=postgresql://lab@127.0.0.1:5432/lab REDIS_URL=redis://127.0.0.1:6379/0 \
+JWT_SECRET=$(python -c 'print("x"*40)') DEMO_PASSWORD='Local-paddle-2026!' \
+python -m pytest tests -q
+```
 
 本地开发可在宿主机运行 Python 3.11。安装 `backend/requirements.txt` 并设置 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET` 后，在 `backend/` 执行 `uvicorn src.app:app` 及 `python -m src.worker`。也可以直接通过 Compose 验证完整工作流。
 
